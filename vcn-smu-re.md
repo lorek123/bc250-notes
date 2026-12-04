@@ -8,6 +8,16 @@ the PSP entry has a 0x100-byte header. That's verified by rw-r-r-0644's boot-val
 fixups (`0x17E1C = 0x8B08`), by daveconde's msg-0x61 slot (`0x776c`), and by
 Shalasere's function addresses all landing on `entry` instructions.
 
+## Verdict (2026-12-04)
+
+**VCN on BC-250 can't be woken from the SMU or host side on stock firmware.**
+With PLL 6 and VCN clocks on, VCN's RSMU block committed, and `+0x784` bit 0 = 0,
+BC-250's VCN RSMU state matches GC and everything Van Gogh's `PowerUpVcn` sets
+up (§5b). VCN's own register file still wedges the SMU (§5.10). On VG that state
+is enough for the host driver to reach VCN, so the remaining isolation is below
+the SMU, and `CC_UVD_HARVESTING = 3` per the PSP-side read points to a
+fuse/PSP-level disable. Only PSP-context execution remains as a software route.
+
 ## Summary (2026-12-04)
 
 The wall is at the VCN core, and only the PSP reaches it. Measured on the
@@ -20,6 +30,7 @@ user's board (P3.00, SMU 0.58.6.0), with each step approved:
 | VCN RSMU block `0x0900C000` | unreachable with dom6 off; with PLL 6 + clocks 0x16–0x18 on it reads like GC except `+0x234`; commit `1,0,1` latches | §5.8–5.9 |
 | Fabric window `0x03A2011C/24/28` (donor values) | does not open the RSMU path (that was dom6) | §5.7 |
 | VCN register file, SMN `0x1E000`/`0x1F800` | all-ones from the host; SMU-side read of `0x1F81C` **wedges** even after all of the above | §5.10 |
+| VG `PowerUpVcn` diff: VCN RSMU `+0x784` bit 0 | already 0 on BC-250, same as GC | §5b |
 
 Board scripts (`smu-*.py`) run as root from a directory holding rw-r-r-0644's
 `bc250-smu-unlock` `bc250_smu/` package and `unlock.py` (BIOS P3.00 only).
@@ -624,16 +635,67 @@ The SMU firmware itself has no VCN-segment literals.
 - Software paths from the host/SMU side are exhausted on stock silicon.
   What's left needs PSP-context execution (the APCB/ABL CE line, or glitching).
 
-## 5b. Van Gogh comparison: inconclusive so far
+## 5b. Van Gogh `PowerUpVcn` (2026-12-04)
 
-- Header 0x100 bytes, as on BC-250. Dispatch tables sit at `0x62a4–0x7300`, with
-  handlers in `0x40000+`.
-- VG has the same per-IP primitives (`0x1f044/0x1f070/0x1f0fc/0x1f12c`, same
-  `0x09000004/8` constants). Its list wrappers `0x2ba60/0x2ba70` have no callers
-  and a 1-entry list, so VG does not reach VCN through this path either.
-- VG's driver-queue numbering is not pinned. The table at `0x667c` has msg 8/9
-  as float clock handlers, not `PowerDown/UpVcn`. Either this isn't the driver
-  queue or the IDs differ, so the VG `PowerUpVcn` handler hasn't been found.
+**Image fix.** In the extracted VG blob, the code below `0x40000` sits 0x100 bytes
+early. All 27 call targets from verified `0x4xxxx` handlers into the low region
+land on `entry` only with a −0x100 shift. Earlier §5b reads of low VG addresses
+were off by that shift. Fixed image: low region shifted +0x100, high region
+kept. Ghidra exports are in the scratchpad (`gh/vgfx/`, 1834 functions).
+
+**Driver queue.** VG's queue descriptors at `0x61AC` are triples (param, resp,
+msg) = `C2PMSG_82/90/66`, as in BC-250's `0x700C`. Queue 0's table follows at
+`0x6258`, with (handler, flags) entries and entry 0 null, the same layout as BC
+`0x706C`. Check: msg 1 (`0x1CCDC`) returns arg + 1, so it's `TestMessage`.
+The earlier `0x667C` and `0x6914` tables are metric getters.
+
+| msg | Linux name | handler |
+|---|---|---|
+| 8 | `PowerDownVcn` | `0x30DE0` |
+| 9 | `PowerUpVcn` | `0x30E54` |
+| 0x26 | `PowerDownJpeg` | `0x30ECC` |
+| 0x27 | `PowerUpJpeg` | `0x30F38` |
+
+**What VG `PowerUpVcn` does** (decompiled):
+
+1. If feature bit 0x30 is set and the chip byte is 0x91: `FUN_0004cfe4` ungates
+   clocks 0xB and 0xA. That's VCLK/DCLK, the counterpart of BC's
+   `FUN_00023744(0x16–0x18)`.
+2. Busy timers and the RTOS lock `0x400`, which are bookkeeping.
+3. Clears bit `0x800` in the "IP off" mask at `0x10828`. The activity monitor
+   `0x25354` zeroes VCN's busy counter while it's set, so it's bookkeeping too.
+4. **`*(0x0100C600 + 0x184) &= ~1`, i.e. VCN RSMU `0x0900C784` bit 0 ← 0.**
+   It's the same store in all four VCN/JPEG handlers.
+5. Sets the state flag and installs VCN DPM callbacks `0x30BE0`/`0x30C18`,
+   which set the clock levels for domains 0xB/0xA.
+
+**The VG SMU does not power VCN's tiles.** That matches the Linux VCN 2/3
+driver, which powers them itself by writing `UVD_PGFSM_CONFIG`. So VG's host can
+reach VCN's register file while the tiles are gated. The SMU's only VCN-specific
+hardware write is step 4.
+
+**BC-250 0.58.6.0 has no `+0x6xx/+0x7xx` RSMU base for any IP**, so
+`0x0900C784` is never written there. Bit 0 is therefore whatever reset or the
+PSP left. VG also has `+0x600` bases for GC, hw 0xE and DF; GC's power-up uses
+`+0x234` bit 0 and polls `+0x7BC`.
+
+**Candidate (one variable):** in the dom6-up state, read VCN and GC
+`+0x780/+0x784/+0x788`. If VCN `+0x784` bit 0 = 1, clear it, then read VCN
+registers over the SMU window (§5.10 observer). Script: `smu-vcn-784.py`.
+
+**Result (2026-12-04, `--read`, fresh boot, user-approved):** dom6 power-up
+returned as before (`0x10ffe00`, `0x16/0x17/0x18`).
+
+| IP | `+0x780` | `+0x784` | `+0x788` |
+|---|---|---|---|
+| GC | `0x3` | `0x0` | `0x0` |
+| VCN | `0x3` | `0x0` | `0x0` |
+
+**VCN `+0x784` bit 0 is already 0, so the lead is closed and no write was
+made.** With dom6 up and the §5.9 commit, BC-250's VCN RSMU block now matches
+everything VG's `PowerUpVcn` establishes. VCN's register file still wedges the
+SMU (§5.10). What's left is below the SMU's reach: VCN-core isolation set by
+fuse/PSP (`CC_UVD_HARVESTING = 3` per the PSP-side read), not a missing SMU step.
 
 ## 5c. Corrections to prior labels
 
@@ -650,12 +712,9 @@ The earlier §6 plan (per-IP restore via the SMU) is closed by §5.8: RSMU
 `004`/`008` were already in the operating state. What's still open is what
 powers or de-isolates the VCN tiles. Nothing we've found in the SMU does.
 
-1. **Van Gogh `PowerUpVcn` (offline).** Get VG's PPSMC message IDs from Linux
-   `smu_v11_5_ppsmc.h`, pin VG's driver queue, then decompile its live
-   `PowerUpVcn`/`PowerDownVcn`. Any register it writes beyond PLL/DFS is the
-   VCN tile power or isolation control we lack. Then check whether that register
-   exists on BC-250 and whether the SMU window reaches it (SMN < 1 MiB, or
-   RSMU).
+1. **Van Gogh `PowerUpVcn` (offline): done, §5b.** The VG SMU doesn't power
+   the tiles; its one VCN-specific write is `0x0900C784` bit 0 ← 0, which BC-250
+   never makes. Board test `smu-vcn-784.py --read`: bit 0 already 0, lead closed.
 2. **SMU power-island driver (offline).** Find how 0.58.6.0 powers other
    islands (GFX/SDMA PGFSM, the RLC request IRQ `0x1f4d8`). Look for a dormant
    VCN instance of the same driver, as with the dead clock handlers in §4.
