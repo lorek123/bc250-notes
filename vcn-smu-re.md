@@ -17,6 +17,10 @@ up (§5b). VCN's own register file still wedges the SMU (§5.10). On VG that sta
 is enough for the host driver to reach VCN, so the remaining isolation is below
 the SMU, and `CC_UVD_HARVESTING = 3` per the PSP-side read points to a
 fuse/PSP-level disable. Only PSP-context execution remains as a software route.
+Follow-up (`vcn-psp-result.md`, "Status after the PSP pass"): the VCN RSMU
+firewall is PSP-only, and no host command reaches an arbitrary PSP SMN write.
+A dead VCN on this particular board (holde: ~4 of 9 boards power up) fits the
+data equally well and can't be excluded without a second board.
 
 ## Summary (2026-12-04)
 
