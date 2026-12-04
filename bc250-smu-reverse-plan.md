@@ -176,7 +176,11 @@ DELIVERABLE: `smu-enumerate.py` (done); annotated results pending Ghidra.
 
 ## Phase 2 — SMU firmware extraction and Ghidra analysis
 
-**STATUS: BLOCKED — firmware code section is AES-encrypted (2026-06-08).**
+**STATUS: UNBLOCKED (2026-12-04).** The 06-08 "AES-encrypted" verdict below was
+wrong: the blob was analysed as ARM, but the SMU is Xtensa. Loaded as
+`Xtensa:LE:32:default` at base 0 (blob offset = SMU SRAM address), the whole blob
+is plaintext code: 1280 functions decompiled. See `vcn-smu-re.md`. The original
+analysis is kept below for the record.
 
 ### What we found
 
@@ -186,7 +190,7 @@ has two distinct sections:
 | Offset | Size | Entropy | Content |
 |---|---|---|---|
 | 0x00000–0x1FFFF | 128 KB | 0.2–4.5 b/b | **Cleartext**: PSP cert header, firmware version (v88.7.1), command-dispatch metadata, configuration tables, C++ debug strings |
-| 0x20000–0x3BFFF | 112 KB | 7.2–7.3 b/b | **AES-encrypted**: actual ARM code section; PSP-fused key, no public decryption path |
+| 0x20000–0x3BFFF | 112 KB | 7.2–7.3 b/b | ~~AES-encrypted~~ **Plaintext Xtensa code** (corrected 2026-12-04: high entropy = dense narrow Xtensa instructions; hundreds of `entry`/`retw.n` per 64 KB) |
 | 0x3C000–0x40200 | ~16 KB | 0.0 b/b | Zero padding |
 
 Key evidence for encryption: 0 BX LR (0x4770) instructions at aligned addresses
@@ -245,7 +249,9 @@ testing or unencrypted SMU firmware analysis.
 
 Extracted blobs saved to `smu/abl/` (cleaned up names).
 
-2.A **Unencrypted SMU firmware — EXHAUSTED (2026-06-08)**:
+2.A **Unencrypted SMU firmware — SUPERSEDED (2026-12-04): not needed, the BC-250
+blob is already plaintext Xtensa. The "encrypted" verdicts in this list came from
+the same entropy/ARM heuristic and are likely also wrong.** Original 06-08 notes:
 - BC-250 v2.00 (earliest available): encrypted (7.0-7.3 b/b)
 - Van Gogh (Steam Deck, AMD official `firmware_binaries` repo): encrypted
 - Renoir v2000a, Cezanne, Mendocino, Picasso: all encrypted or .csbin (8.0 b/b)
@@ -269,8 +275,8 @@ reveal command ID → handler mapping offsets, even without the code.
 occasionally enabled firmware decryption. Monitor AMD PSP research; not
 actionable today.
 
-DELIVERABLE: PSPSMC message table documented (done). SMU Q0–Q4 dispatch table
-still blocked on unencrypted SMU firmware.
+DELIVERABLE: PSPSMC message table documented (done). SMU Q0–Q4 dispatch table:
+in progress in `vcn-smu-re.md` (Xtensa decompile).
 
 ---
 
